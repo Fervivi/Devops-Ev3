@@ -242,12 +242,29 @@ jobs:
           include-hidden-files: true
 
   # ==========================================================
+  # CUMPLIMIENTO - AUDITORÍA DE MANIFIESTOS KUBERNETES
+  # Detiene el pipeline si un contenedor corre como root, no tiene
+  # límites de recursos o probes, o usa una imagen sin versión fija.
+  # ==========================================================
+  auditoria:
+    name: 5. Auditoría de cumplimiento
+    needs: docker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Auditar manifiestos de Kubernetes
+        run: bash deploy/audit-k8s.sh
+
+  # ==========================================================
   # CD - DESPLIEGUE LIVIANO EN EC2
   # La EC2 NO compila Maven ni construye imágenes Docker.
   # ==========================================================
   deploy:
-    name: 5. Deploy AWS EC2
-    needs: docker
+    name: 6. Deploy AWS EC2
+    needs: [docker, auditoria]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
