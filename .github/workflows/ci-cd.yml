@@ -176,7 +176,7 @@ jobs:
 
   # ==========================================================
   # CI 3 - BUILD DE IMÁGENES Y SMOKE TEST
-  # El trabajo pesado se hace en GitHub, NO en EC2.
+  # El trabajo pesado se hace en GitHub, NO en el clúster.
   # ==========================================================
   docker:
     name: 4. Docker Compose y Smoke Test
@@ -221,7 +221,7 @@ jobs:
         if: always()
         run: APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose down --remove-orphans || true
 
-      - name: Preparar imágenes para EC2
+      - name: Guardar imágenes para el despliegue
         run: |
           mkdir -p deploy-package
           docker save \
@@ -229,133 +229,230 @@ jobs:
             "minibiblioteca-frontend:$GITHUB_SHA" \
             | gzip > deploy-package/minibiblioteca-images.tar.gz
 
-          cp docker-compose.yml deploy-package/docker-compose.yml
-          printf 'APP_VERSION=%s\nAPP_PORT=80\n' "$GITHUB_SHA" > deploy-package/.env
-
-      - name: Publicar paquete de despliegue
+      - name: Publicar imágenes como artifact
         uses: actions/upload-artifact@v7
         with:
-          name: minibiblioteca-deploy
+          name: minibiblioteca-images
           path: deploy-package/
           if-no-files-found: error
-          # El paquete incluye .env (archivo oculto), que upload-artifact excluye por defecto.
-          include-hidden-files: true
 
   # ==========================================================
-  # CD - DESPLIEGUE LIVIANO EN EC2
-  # La EC2 NO compila Maven ni construye imágenes Docker.
+  # CUMPLIMIENTO - AUDITORÍA DE MANIFIESTOS KUBERNETES
+  # Detiene el pipeline si un contenedor corre como root, no tiene
+  # límites de recursos o probes, o usa una imagen sin versión fija.
   # ==========================================================
-  deploy:
-    name: 5. Deploy AWS EC2
+  auditoria:
+    name: 5. Auditoría de cumplimiento
     needs: docker
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
 
     steps:
-      - name: Descargar paquete construido
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Auditar manifiestos de Kubernetes
+        run: bash deploy/audit-k8s.sh
+
+  # ==========================================================
+  # CD - DESPLIEGUE EN AMAZON EKS + MÉTRICAS EN CLOUDWATCH
+  # Usa las mismas imágenes probadas en el job 4 (no reconstruye).
+  # Solo corre en push a main y si la variable EKS_CLUSTER_NAME existe,
+  # para no fallar cuando el clúster de Learner Lab está apagado.
+  # ==========================================================
+  deploy:
+    name: 6. Deploy Amazon EKS
+    needs: [pruebas, docker, auditoria]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EKS_CLUSTER_NAME != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'minibiblioteca' }}
+      ISTIO_VERSION: 1.32.0
+      NAMESPACE: minibiblioteca
+
+    steps:
+      - name: Registrar inicio del despliegue
+        run: echo "DEPLOY_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Descargar imágenes construidas
         uses: actions/download-artifact@v8
         with:
-          name: minibiblioteca-deploy
+          name: minibiblioteca-images
           path: deploy-package/
 
-      - name: Preparar clave SSH
-        shell: bash
-        env:
-          AWS_SSH_KEY: ${{ secrets.AWS_SSH_KEY }}
-          AWS_HOST: ${{ secrets.AWS_HOST }}
+      - name: Descargar reporte JaCoCo
+        uses: actions/download-artifact@v8
+        with:
+          name: jacoco-backend
+          path: jacoco/
+
+      - name: Validar credenciales de AWS
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$AWS_SSH_KEY" | tr -d '\r' > ~/.ssh/minibiblioteca.pem
-          chmod 600 ~/.ssh/minibiblioteca.pem
-          ssh-keyscan -T 10 -H "$AWS_HOST" >> ~/.ssh/known_hosts
+          for v in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do
+            test -n "${!v}" || { echo "::error::Falta el secret $v"; exit 1; }
+          done
+          aws sts get-caller-identity --query Arn --output text
 
-      - name: Verificar EC2 preparada
-        shell: bash
-        env:
-          AWS_HOST: ${{ secrets.AWS_HOST }}
-          AWS_USER: ${{ secrets.AWS_USER }}
+      - name: Publicar imágenes en Amazon ECR
         run: |
-          ssh \
-            -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=10 \
-            -i ~/.ssh/minibiblioteca.pem \
-            "$AWS_USER@$AWS_HOST" '
-              set -e
-              test -f /opt/minibiblioteca/.bootstrap-ready
-              sudo docker info >/dev/null
-              sudo docker compose version
-              free -h
-              df -h /
-            '
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          ECR_REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          ECR_URL="$ECR_REGISTRY/$ECR_REPOSITORY"
 
-      - name: Copiar imágenes y Compose a EC2
-        shell: bash
-        env:
-          AWS_HOST: ${{ secrets.AWS_HOST }}
-          AWS_USER: ${{ secrets.AWS_USER }}
+          # El repositorio se crea solo la primera vez.
+          aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null 2>&1 \
+            || aws ecr create-repository --repository-name "$ECR_REPOSITORY" >/dev/null
+
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+          gzip -dc deploy-package/minibiblioteca-images.tar.gz | docker load
+
+          # Trazabilidad: cada imagen queda etiquetada con el SHA del commit.
+          for servicio in backend frontend; do
+            docker tag "minibiblioteca-$servicio:$GITHUB_SHA" "$ECR_URL:$servicio-$GITHUB_SHA"
+            docker push "$ECR_URL:$servicio-$GITHUB_SHA"
+          done
+
+          echo "BACKEND_IMAGE=$ECR_URL:backend-$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "FRONTEND_IMAGE=$ECR_URL:frontend-$GITHUB_SHA" >> "$GITHUB_ENV"
+
+      - name: Conectar kubectl con EKS
         run: |
-          scp \
-            -i ~/.ssh/minibiblioteca.pem \
-            deploy-package/minibiblioteca-images.tar.gz \
-            deploy-package/docker-compose.yml \
-            deploy-package/.env \
-            "$AWS_USER@$AWS_HOST:/tmp/"
+          aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
+          kubectl get nodes
 
-      - name: Cargar imágenes y levantar stack
-        shell: bash
-        env:
-          AWS_HOST: ${{ secrets.AWS_HOST }}
-          AWS_USER: ${{ secrets.AWS_USER }}
+      - name: Aplicar manifiestos
+        id: aplicar
         run: |
-          ssh \
-            -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=20 \
-            -i ~/.ssh/minibiblioteca.pem \
-            "$AWS_USER@$AWS_HOST" '
-              set -e
-              mkdir -p /opt/minibiblioteca/current
+          kubectl apply -f k8s/namespace.yaml
+          for archivo in k8s/backend.yaml k8s/frontend.yaml; do
+            envsubst '${BACKEND_IMAGE} ${FRONTEND_IMAGE}' < "$archivo" | kubectl apply -f -
+          done
+          # Queda registrado en "kubectl rollout history" qué commit generó cada versión.
+          for app in backend frontend; do
+            kubectl -n "$NAMESPACE" annotate deployment "$app" --overwrite \
+              kubernetes.io/change-cause="commit $GITHUB_SHA - run $GITHUB_RUN_ID"
+          done
 
-              mv /tmp/docker-compose.yml /opt/minibiblioteca/current/docker-compose.yml
-              mv /tmp/.env /opt/minibiblioteca/current/.env
-
-              gzip -dc /tmp/minibiblioteca-images.tar.gz | sudo docker load
-              rm -f /tmp/minibiblioteca-images.tar.gz
-
-              cd /opt/minibiblioteca/current
-              sudo docker compose up -d --no-build --remove-orphans
-
-              echo "Estado del stack:"
-              sudo docker compose ps
-            '
-
-      - name: Verificar aplicación publicada
-        shell: bash
-        env:
-          AWS_HOST: ${{ secrets.AWS_HOST }}
-          AWS_USER: ${{ secrets.AWS_USER }}
+      - name: Esperar el rollout
         run: |
-          ssh \
-            -o ServerAliveInterval=30 \
-            -o ServerAliveCountMax=20 \
-            -i ~/.ssh/minibiblioteca.pem \
-            "$AWS_USER@$AWS_HOST" '
-              set -e
-              cd /opt/minibiblioteca/current
+          kubectl -n "$NAMESPACE" rollout status deployment/backend --timeout=300s
+          kubectl -n "$NAMESPACE" rollout status deployment/frontend --timeout=180s
+          kubectl -n "$NAMESPACE" get pods -o wide
 
-              for i in {1..30}; do
-                if curl -fsS http://127.0.0.1/api/health >/dev/null 2>&1; then
-                  echo "MiniBiblioteca disponible."
-                  sudo docker compose ps
-                  sudo docker image prune -af
-                  exit 0
-                fi
-                echo "Esperando aplicación... intento $i/30"
-                sleep 5
-              done
+      - name: Verificar sidecar de Istio y validar la malla
+        run: |
+          # Cada pod debe tener el proxy Envoy (istio-proxy) para que exista telemetría.
+          SIN_PROXY=$(kubectl -n "$NAMESPACE" get pods -l 'app in (backend,frontend)' \
+            -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[*].name}{" "}{.spec.initContainers[*].name}{"\n"}{end}' \
+            | grep -v istio-proxy || true)
+          if [ -n "$SIN_PROXY" ]; then
+            echo "::error::Pods sin sidecar de Istio:"; echo "$SIN_PROXY"; exit 1
+          fi
+          echo "Todos los pods tienen el sidecar de Istio."
 
-              echo "ERROR: la aplicación no respondió."
-              sudo docker compose ps
-              sudo docker compose logs --tail=120
-              exit 1
-            '
+          curl -sL https://istio.io/downloadIstio | ISTIO_VERSION="$ISTIO_VERSION" TARGET_ARCH=x86_64 sh - >/dev/null
+          "./istio-$ISTIO_VERSION/bin/istioctl" analyze -n "$NAMESPACE"
+
+      - name: Smoke test por el LoadBalancer
+        run: |
+          for i in {1..30}; do
+            HOST=$(kubectl -n "$NAMESPACE" get svc frontend -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            if [ -n "$HOST" ] && curl -fsS "http://$HOST/api/health" >/dev/null 2>&1; then
+              curl -fsS "http://$HOST/api/libros"; echo ""
+              echo "APP_URL=http://$HOST" >> "$GITHUB_ENV"
+              echo "Aplicación disponible en http://$HOST"
+              exit 0
+            fi
+            echo "Esperando el LoadBalancer... intento $i/30"
+            sleep 15
+          done
+          echo "::error::La aplicación no respondió por el LoadBalancer."
+          exit 1
+
+      - name: Volver a la versión anterior si el despliegue falla
+        if: failure() && steps.aplicar.outcome == 'success'
+        run: |
+          kubectl -n "$NAMESPACE" rollout undo deployment/backend || true
+          kubectl -n "$NAMESPACE" rollout undo deployment/frontend || true
+          kubectl -n "$NAMESPACE" get pods
+          kubectl -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -30
+
+      - name: Tomar métricas del microservicio desde Prometheus
+        run: |
+          # Algo de tráfico para que Prometheus tenga datos recientes.
+          for i in {1..20}; do
+            curl -s -o /dev/null "$APP_URL/api/libros"
+            curl -s -o /dev/null "$APP_URL/api/resumen"
+          done
+          sleep 45
+
+          kubectl -n istio-system port-forward svc/prometheus 9090:9090 >/dev/null 2>&1 &
+          sleep 5
+          consulta() {
+            curl -s --data-urlencode "query=$1" http://127.0.0.1:9090/api/v1/query \
+              | jq -r '.data.result[0].value[1] // "0"'
+          }
+          CPU=$(consulta 'avg(process_cpu_usage{application="minibiblioteca-backend"}) * 100')
+          HEAP=$(consulta 'sum(jvm_memory_used_bytes{application="minibiblioteca-backend",area="heap"}) / 1048576')
+          REQ=$(consulta 'sum(increase(istio_requests_total{destination_workload_namespace="minibiblioteca",reporter="destination"}[10m]))')
+          ERR=$(consulta 'sum(increase(istio_requests_total{destination_workload_namespace="minibiblioteca",reporter="destination",response_code=~"5.."}[10m]))')
+          {
+            echo "BACKEND_CPU=$(printf '%.2f' "$CPU")"
+            echo "BACKEND_HEAP=$(printf '%.1f' "$HEAP")"
+            echo "REQUESTS=$(printf '%.0f' "$REQ")"
+            echo "ERRORS_5XX=$(printf '%.0f' "$ERR")"
+          } >> "$GITHUB_ENV"
+
+      - name: Publicar métricas y dashboard en CloudWatch
+        run: |
+          DURACION=$(( $(date +%s) - DEPLOY_START ))
+          COBERTURA=$(awk -F, 'NR>1 {m+=$8; c+=$9} END {printf "%.1f", 100*c/(m+c)}' jacoco/jacoco.csv)
+          echo "DURACION=$DURACION" >> "$GITHUB_ENV"
+          echo "COBERTURA=$COBERTURA" >> "$GITHUB_ENV"
+
+          aws cloudwatch put-metric-data --namespace MiniBiblioteca --metric-data \
+            "MetricName=DeploySuccess,Value=1,Unit=Count" \
+            "MetricName=DeployDuration,Value=$DURACION,Unit=Seconds" \
+            "MetricName=TestCoverage,Value=$COBERTURA,Unit=Percent" \
+            "MetricName=BackendCpu,Value=$BACKEND_CPU,Unit=Percent" \
+            "MetricName=BackendHeapMemory,Value=$BACKEND_HEAP,Unit=Megabytes" \
+            "MetricName=Requests,Value=$REQUESTS,Unit=Count" \
+            "MetricName=Errors5xx,Value=$ERRORS_5XX,Unit=Count"
+
+          envsubst '${AWS_REGION}' < monitoring/cloudwatch-dashboard.json > dashboard.json
+          aws cloudwatch put-dashboard --dashboard-name MiniBiblioteca --dashboard-body file://dashboard.json
+
+      - name: Registrar despliegue fallido en CloudWatch
+        if: failure()
+        run: |
+          aws cloudwatch put-metric-data --namespace MiniBiblioteca \
+            --metric-data "MetricName=DeployFailure,Value=1,Unit=Count" || true
+
+      - name: Resumen del despliegue
+        if: always()
+        run: |
+          {
+            echo "## Despliegue en Amazon EKS (${{ job.status }})"
+            echo ""
+            echo "| Métrica | Valor |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Aplicación | ${APP_URL:-no disponible} |"
+            echo "| Tiempo de despliegue | ${DURACION:-?} s |"
+            echo "| Cobertura de pruebas | ${COBERTURA:-?} % |"
+            echo "| CPU backend | ${BACKEND_CPU:-?} % |"
+            echo "| Memoria heap backend | ${BACKEND_HEAP:-?} MB |"
+            echo "| Solicitudes (10 min) | ${REQUESTS:-?} |"
+            echo "| Errores 5xx (10 min) | ${ERRORS_5XX:-?} |"
+            echo ""
+            echo "Dashboard: https://$AWS_REGION.console.aws.amazon.com/cloudwatch/home?region=$AWS_REGION#dashboards/dashboard/MiniBiblioteca"
+          } >> "$GITHUB_STEP_SUMMARY"

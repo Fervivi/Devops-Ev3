@@ -1,0 +1,70 @@
+# ${FRONTEND_IMAGE} lo reemplaza el pipeline por la imagen de ECR etiquetada con el SHA del commit.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: minibiblioteca
+  labels:
+    app: frontend
+    version: v1
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+        version: v1
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+      containers:
+        - name: frontend
+          image: ${FRONTEND_IMAGE}
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 96Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: minibiblioteca
+  labels:
+    app: frontend
+  annotations:
+    # LoadBalancer en modo HTTP: así CloudWatch registra solicitudes y errores 4xx/5xx.
+    service.beta.kubernetes.io/aws-load-balancer-backend-protocol: http
+spec:
+  # AWS crea un LoadBalancer con un DNS público en el puerto 80.
+  type: LoadBalancer
+  selector:
+    app: frontend
+  ports:
+    - name: http-web
+      port: 80
+      targetPort: http
