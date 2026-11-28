@@ -1,0 +1,129 @@
+{
+  "widgets": [
+    {
+      "type": "text",
+      "x": 0, "y": 0, "width": 24, "height": 2,
+      "properties": {
+        "markdown": "# MiniBiblioteca - Métricas clave\nFila 1: pipeline CI/CD (publicadas por GitHub Actions en cada despliegue). Fila 2: microservicio (tomadas de Prometheus en cada despliegue). Fila 3: infraestructura AWS (continuas)."
+      }
+    },
+    {
+      "type": "metric",
+      "x": 0, "y": 2, "width": 6, "height": 6,
+      "properties": {
+        "title": "Cobertura de pruebas (%)",
+        "view": "singleValue",
+        "region": "${AWS_REGION}",
+        "stat": "Maximum",
+        "period": 86400,
+        "metrics": [["MiniBiblioteca", "TestCoverage", { "label": "Cobertura JaCoCo" }]]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 6, "y": 2, "width": 9, "height": 6,
+      "properties": {
+        "title": "Tiempo de despliegue en EKS (segundos)",
+        "view": "timeSeries",
+        "region": "${AWS_REGION}",
+        "stat": "Maximum",
+        "period": 300,
+        "metrics": [["MiniBiblioteca", "DeployDuration", { "label": "Duración del despliegue" }]]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 15, "y": 2, "width": 9, "height": 6,
+      "properties": {
+        "title": "Despliegues exitosos y fallidos",
+        "view": "bar",
+        "region": "${AWS_REGION}",
+        "stat": "Sum",
+        "period": 86400,
+        "metrics": [
+          ["MiniBiblioteca", "DeploySuccess", { "label": "Exitosos", "color": "#2ca02c" }],
+          ["MiniBiblioteca", "DeployFailure", { "label": "Fallidos", "color": "#d62728" }]
+        ]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 0, "y": 8, "width": 8, "height": 6,
+      "properties": {
+        "title": "Backend - uso de CPU (%)",
+        "view": "timeSeries",
+        "region": "${AWS_REGION}",
+        "stat": "Average",
+        "period": 300,
+        "metrics": [["MiniBiblioteca", "BackendCpu", { "label": "CPU del proceso Java" }]]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 8, "y": 8, "width": 8, "height": 6,
+      "properties": {
+        "title": "Backend - memoria heap usada (MB)",
+        "view": "timeSeries",
+        "region": "${AWS_REGION}",
+        "stat": "Average",
+        "period": 300,
+        "metrics": [["MiniBiblioteca", "BackendHeapMemory", { "label": "Heap JVM" }]]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 16, "y": 8, "width": 8, "height": 6,
+      "properties": {
+        "title": "Solicitudes y errores 5xx (últimos 10 min, Istio)",
+        "view": "timeSeries",
+        "region": "${AWS_REGION}",
+        "stat": "Maximum",
+        "period": 300,
+        "metrics": [
+          ["MiniBiblioteca", "Requests", { "label": "Solicitudes" }],
+          ["MiniBiblioteca", "Errors5xx", { "label": "Errores 5xx", "color": "#d62728" }]
+        ]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 0, "y": 14, "width": 8, "height": 6,
+      "properties": {
+        "title": "Nodos EKS - uso de CPU (%)",
+        "view": "timeSeries",
+        "region": "${AWS_REGION}",
+        "period": 300,
+        "metrics": [[{ "expression": "SEARCH('{AWS/EC2,InstanceId} MetricName=\"CPUUtilization\"', 'Average', 300)", "id": "cpu", "label": "" }]]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 8, "y": 14, "width": 8, "height": 6,
+      "properties": {
+        "title": "LoadBalancer - solicitudes y errores",
+        "view": "timeSeries",
+        "region": "${AWS_REGION}",
+        "period": 300,
+        "metrics": [
+          [{ "expression": "SEARCH('{AWS/ELB,LoadBalancerName} MetricName=\"RequestCount\"', 'Sum', 300)", "id": "req", "label": "Solicitudes" }],
+          [{ "expression": "SEARCH('{AWS/ELB,LoadBalancerName} MetricName=\"HTTPCode_Backend_5XX\"', 'Sum', 300)", "id": "e5", "label": "Errores 5xx" }],
+          [{ "expression": "SEARCH('{AWS/ELB,LoadBalancerName} MetricName=\"HTTPCode_Backend_4XX\"', 'Sum', 300)", "id": "e4", "label": "Errores 4xx" }]
+        ]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 16, "y": 14, "width": 8, "height": 6,
+      "properties": {
+        "title": "Disponibilidad - instancias sanas en el LoadBalancer",
+        "view": "timeSeries",
+        "region": "${AWS_REGION}",
+        "period": 300,
+        "metrics": [
+          [{ "expression": "SEARCH('{AWS/ELB,LoadBalancerName} MetricName=\"HealthyHostCount\"', 'Average', 300)", "id": "ok", "label": "Sanas" }],
+          [{ "expression": "SEARCH('{AWS/ELB,LoadBalancerName} MetricName=\"UnHealthyHostCount\"', 'Average', 300)", "id": "ko", "label": "No sanas" }]
+        ]
+      }
+    }
+  ]
+}
