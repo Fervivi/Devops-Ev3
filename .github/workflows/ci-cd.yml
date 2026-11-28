@@ -403,8 +403,10 @@ jobs:
           }
           CPU=$(consulta 'avg(process_cpu_usage{application="minibiblioteca-backend"}) * 100')
           HEAP=$(consulta 'sum(jvm_memory_used_bytes{application="minibiblioteca-backend",area="heap"}) / 1048576')
-          REQ=$(consulta 'sum(increase(istio_requests_total{destination_workload_namespace="minibiblioteca",reporter="destination"}[10m]))')
-          ERR=$(consulta 'sum(increase(istio_requests_total{destination_workload_namespace="minibiblioteca",reporter="destination",response_code=~"5.."}[10m]))')
+          # Totales desde el despliegue (los pods son nuevos, así que sus contadores parten en cero).
+          # Las solicitudes se cuentan en el frontend, que es la entrada de la aplicación.
+          REQ=$(consulta 'sum(istio_requests_total{destination_workload_namespace="minibiblioteca",destination_workload="frontend",reporter="destination"})')
+          ERR=$(consulta 'sum(istio_requests_total{destination_workload_namespace="minibiblioteca",reporter="destination",response_code=~"5.."})')
           {
             echo "BACKEND_CPU=$(printf '%.2f' "$CPU")"
             echo "BACKEND_HEAP=$(printf '%.1f' "$HEAP")"
@@ -451,8 +453,8 @@ jobs:
             echo "| Cobertura de pruebas | ${COBERTURA:-?} % |"
             echo "| CPU backend | ${BACKEND_CPU:-?} % |"
             echo "| Memoria heap backend | ${BACKEND_HEAP:-?} MB |"
-            echo "| Solicitudes (10 min) | ${REQUESTS:-?} |"
-            echo "| Errores 5xx (10 min) | ${ERRORS_5XX:-?} |"
+            echo "| Solicitudes desde el despliegue | ${REQUESTS:-?} |"
+            echo "| Errores 5xx desde el despliegue | ${ERRORS_5XX:-?} |"
             echo ""
             echo "Dashboard: https://$AWS_REGION.console.aws.amazon.com/cloudwatch/home?region=$AWS_REGION#dashboards/dashboard/MiniBiblioteca"
           } >> "$GITHUB_STEP_SUMMARY"
