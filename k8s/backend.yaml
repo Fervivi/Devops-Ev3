@@ -1,0 +1,83 @@
+# ${BACKEND_IMAGE} lo reemplaza el pipeline por la imagen de ECR etiquetada con el SHA del commit.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: minibiblioteca
+  labels:
+    app: backend
+    version: v1
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        # Kiali usa las etiquetas app y version para agrupar el tráfico.
+        app: backend
+        version: v1
+      annotations:
+        # Prometheus lee las métricas de Spring Boot Actuator.
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /actuator/prometheus
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+      containers:
+        - name: backend
+          image: ${BACKEND_IMAGE}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms64m -Xmx256m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # Se llama "backend" porque es el nombre que usa nginx.conf (proxy_pass http://backend:8080).
+  name: backend
+  namespace: minibiblioteca
+  labels:
+    app: backend
+spec:
+  type: ClusterIP
+  selector:
+    app: backend
+  ports:
+    # El prefijo http- le indica a Istio que el tráfico es HTTP.
+    - name: http-backend
+      port: 8080
+      targetPort: http

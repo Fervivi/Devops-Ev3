@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: minibiblioteca
+  labels:
+    # Istio inyecta automáticamente un proxy Envoy en cada pod de este namespace.
+    istio-injection: enabled
