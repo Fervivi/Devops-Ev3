@@ -398,15 +398,15 @@ jobs:
           kubectl -n istio-system port-forward svc/prometheus 9090:9090 >/dev/null 2>&1 &
           sleep 5
           consulta() {
-            curl -s --data-urlencode "query=$1" http://127.0.0.1:9090/api/v1/query \
-              | jq -r '.data.result[0].value[1] // "0"'
+            curl -fsS --data-urlencode "query=$1" http://127.0.0.1:9090/api/v1/query \
+              | jq -er 'if .status == "success" then (.data.result[0].value[1] // error("Consulta sin datos")) else error("Error de Prometheus") end'
           }
           CPU=$(consulta 'avg(process_cpu_usage{application="minibiblioteca-backend"}) * 100')
           HEAP=$(consulta 'sum(jvm_memory_used_bytes{application="minibiblioteca-backend",area="heap"}) / 1048576')
           # Totales desde el despliegue (los pods son nuevos, así que sus contadores parten en cero).
           # Las solicitudes se cuentan en el frontend, que es la entrada de la aplicación.
           REQ=$(consulta 'sum(istio_requests_total{destination_workload_namespace="minibiblioteca",destination_workload="frontend",reporter="destination"})')
-          ERR=$(consulta 'sum(istio_requests_total{destination_workload_namespace="minibiblioteca",reporter="destination",response_code=~"5.."})')
+          ERR=$(consulta 'sum(istio_requests_total{destination_workload_namespace="minibiblioteca",reporter="destination",response_code=~"5.."}) or vector(0)')
           {
             echo "BACKEND_CPU=$(printf '%.2f' "$CPU")"
             echo "BACKEND_HEAP=$(printf '%.1f' "$HEAP")"
