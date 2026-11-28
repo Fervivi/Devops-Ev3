@@ -40,7 +40,7 @@ El navegador accede al frontend por el DNS del LoadBalancer. Nginx reenvía las 
 ## Contenedores y Kubernetes
 
 - `backend/Dockerfile`: multi-stage. La primera etapa compila con Maven y la segunda solo contiene el JRE y el JAR, con un usuario sin privilegios.
-- `frontend/Dockerfile`: imagen `nginx:alpine` con los archivos estáticos y el proxy hacia el backend.
+- `frontend/Dockerfile`: imagen `nginxinc/nginx-unprivileged:alpine`, ejecutada sin root en el puerto 8080, con los archivos estáticos y el proxy hacia el backend.
 - `k8s/`: manifiestos de Kubernetes.
   - `namespace.yaml`: namespace `minibiblioteca` con la etiqueta `istio-injection=enabled`.
   - `backend.yaml` y `frontend.yaml`: Deployment y Service de cada microservicio, con probes de salud, límites de CPU/memoria y puertos con nombre `http-` para que Istio reconozca el tráfico HTTP.
@@ -52,10 +52,10 @@ El navegador accede al frontend por el DNS del LoadBalancer. Nginx reenvía las 
 |---|---|---|
 | **Prometheus** | Solicitudes por segundo, errores (4xx/5xx) y latencia de cada servicio, a partir de los proxies Envoy. Métricas del backend vía Spring Boot Actuator (`/actuator/prometheus`): CPU, memoria JVM y solicitudes HTTP | Interfaz de Prometheus en el clúster |
 | **Kiali** | Topología de la malla (frontend → backend), salud de cada servicio, tasa de errores, latencia, estado de mTLS, logs de los pods y validación de la configuración de Istio | `http://localhost:20001/kiali/` mediante `kubectl port-forward` |
-| **Amazon CloudWatch** | Dashboard con cobertura de pruebas, cantidad de pruebas, tiempo de despliegue, CPU/memoria de los nodos y errores 5xx del LoadBalancer | Consola de CloudWatch → Dashboards → `MiniBiblioteca` |
+| **Amazon CloudWatch** | Dashboard con cobertura de pruebas, tiempo de despliegue, CPU de los nodos, CPU y memoria heap del backend y errores 5xx del LoadBalancer | Consola de CloudWatch → Dashboards → `MiniBiblioteca` |
 | **kubectl** | Estado de los pods, eventos y logs de cada contenedor | `kubectl get pods`, `kubectl logs` |
 
-Las métricas de cobertura, cantidad de pruebas y tiempo de despliegue las publica el propio pipeline en CloudWatch en cada despliegue, por lo que el dashboard muestra su evolución en el tiempo.
+Las métricas de cobertura y tiempo de despliegue las publica el propio pipeline en CloudWatch en cada despliegue, por lo que el dashboard muestra su evolución en el tiempo.
 
 ## Pipeline CI/CD
 
@@ -219,20 +219,16 @@ Pipeline detenido: en el primer análisis de `main` el Quality Gate de SonarQube
 
 ## Conclusiones
 
-El proyecto MiniBiblioteca integra contenedores, pruebas automatizadas y análisis de seguridad en un mismo flujo de GitHub Actions. Las etapas están conectadas para detener el proceso cuando una validación falla, lo que permite detectar problemas antes de llegar al despliegue. Las 12 pruebas y la regla de cobertura mínima del 80% establecen una base verificable para controlar la calidad del backend.
+La Evaluación 3 permitió extender MiniBiblioteca desde un pipeline de construcción y pruebas hacia un despliegue en Amazon EKS con observabilidad y controles de cumplimiento. Las imágenes conservan la etiqueta del commit que las originó y Kubernetes mantiene el historial de despliegues, lo que permite relacionar el código con la versión ejecutada en el clúster.
 
-Docker Compose permite coordinar el frontend y el backend mediante una red compartida y un healthcheck. La construcción de imágenes en GitHub Actions reduce el trabajo que debe realizar la EC2, mientras que los límites de memoria y CPU mantienen el diseño cercano a los recursos de una instancia pequeña. El uso del SHA del commit como versión permite relacionar las imágenes con el código que las originó.
+Istio, Prometheus y Kiali permiten observar la comunicación entre el frontend y el backend, revisar la salud de las aplicaciones y consultar métricas de tráfico, CPU y memoria. El dashboard de CloudWatch reúne la cobertura de pruebas, la duración del despliegue y muestras del comportamiento del backend. Esta información ayuda a identificar errores y a evaluar ajustes de recursos a partir de mediciones.
 
-La configuración del pipeline debe acompañarse de evidencia de su ejecución: análisis aprobados, pruebas exitosas y comprobación de la aplicación desplegada. El repositorio en memoria simplifica este laboratorio, pero los datos no persisten al reiniciar el backend. Estas condiciones delimitan el alcance académico de la solución y los aspectos que habría que revisar para un uso más amplio.
+Los controles de Snyk, SonarQube Cloud, JaCoCo y la auditoría de manifiestos establecen condiciones antes del despliegue. Las evidencias muestran tanto una ejecución exitosa como una ejecución detenida en la etapa de Sonar. El laboratorio demuestra la importancia de acompañar la automatización con resultados verificables y de distinguir entre una aplicación disponible y una aplicación cuyo comportamiento se puede observar. La solución conserva un alcance académico: utiliza datos en memoria y requiere preparar nuevamente la infraestructura para repetir la práctica.
 
 ### Reflexión personal - Fernando Villalobos
 
-Al trabajar en MiniBiblioteca pude relacionar las pruebas, la seguridad y los contenedores con el proceso de entrega de una aplicación. La revisión del pipeline me ayudó a comprender la función de cada etapa y por qué un error debe impedir que continúen las siguientes. También pude distinguir entre una prueba que falla, una vulnerabilidad detectada y un problema de configuración, como la ausencia de un token.
+En esta evaluación profundicé en la relación entre el pipeline y el funcionamiento de la aplicación después del despliegue. Trabajar con EKS, Istio, Prometheus y Kiali me ayudó a comprender cómo se conectan los servicios y cómo las métricas permiten revisar su comportamiento. También pude relacionar el SHA del commit con las imágenes y las revisiones de Kubernetes, entendiendo mejor la trazabilidad de cada cambio.
 
-Mi participación se centró en revisar y ajustar el pipeline, incorporar pruebas y comprobar el funcionamiento local con Docker. Este trabajo me permitió comprender mejor cómo los reportes de cobertura y los logs sirven para revisar resultados y encontrar la causa de un fallo. Como aspecto por mejorar, considero necesario registrar las evidencias de cada validación y comprobar el recorrido completo hasta EC2, para respaldar con resultados lo que describe la documentación.
+La revisión de las evidencias me permitió distinguir entre comprobar que los pods están disponibles y analizar el tráfico, los errores y el consumo de recursos. El pipeline detenido en Sonar muestra por qué las validaciones deben completarse antes de desplegar. Como aspecto por mejorar, considero necesario documentar con más detalle las causas de los fallos y conservar los logs junto con las capturas, para que los resultados puedan revisarse incluso después de eliminar el clúster del laboratorio.
 
 ### Reflexión personal - Tomás Peña
-
-Durante el proyecto MiniBiblioteca pude reforzar mis conocimientos sobre Docker y GitHub Actions, principalmente en la organización de los contenedores y la automatización del pipeline CI/CD. Al revisar la estructura y configuración de la aplicación, pude comprender mejor cómo se comunican el frontend y el backend, además de la importancia de realizar pruebas y validaciones antes de desplegar los cambios.
-
-También pude analizar el funcionamiento de herramientas como Snyk, SonarQube y JaCoCo, comprendiendo cómo ayudan a detectar vulnerabilidades y evaluar la calidad del código. Esta experiencia me permitió entender mejor la relación entre las pruebas automatizadas, la seguridad y el despliegue en AWS EC2.
