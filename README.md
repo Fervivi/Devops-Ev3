@@ -167,7 +167,7 @@ kubectl apply -f ~/istio-1.32.0/samples/addons/prometheus.yaml
 kubectl apply -f ~/istio-1.32.0/samples/addons/kiali.yaml
 ```
 
-3. Crear el repositorio ECR `minibiblioteca` y configurar los secrets y la variable `EKS_CLUSTER_NAME` en GitHub. El pipeline se encarga del resto del despliegue.
+3. Configurar en GitHub los secrets de AWS y la variable `EKS_CLUSTER_NAME` (`istio-kiali-lab1`). El pipeline se encarga del resto: crea el repositorio ECR `minibiblioteca` la primera vez, publica las imágenes, despliega, valida la malla y actualiza el dashboard `MiniBiblioteca` en CloudWatch.
 4. Abrir Kiali desde el equipo local:
 
 ```bash
