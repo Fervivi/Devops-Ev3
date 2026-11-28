@@ -56,6 +56,9 @@ metadata:
   namespace: minibiblioteca
   labels:
     app: frontend
+  annotations:
+    # LoadBalancer en modo HTTP: así CloudWatch registra solicitudes y errores 4xx/5xx.
+    service.beta.kubernetes.io/aws-load-balancer-backend-protocol: http
 spec:
   # AWS crea un LoadBalancer con un DNS público en el puerto 80.
   type: LoadBalancer
