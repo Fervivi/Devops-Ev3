@@ -15,6 +15,7 @@ else
 fi
 
 FALLAS=0
+CONTENEDORES=0
 REPORTE=""
 
 registrar() {
@@ -46,8 +47,15 @@ CONSULTA='select(.kind == "Deployment") | .metadata.name as $d | .spec.template.
    (($p.securityContext.runAsNonRoot // .securityContext.runAsNonRoot // false) | tostring)] | join("|")'
 
 for archivo in "$DIR"/*.yaml; do
+  # Capturar primero la salida permite detectar errores del parser.
+  # Una sustitución de proceso no propaga su código de salida al while.
+  if ! FILAS=$(yq_eval "$CONSULTA" "$archivo"); then
+    echo "ERROR: no se pudo analizar $archivo" >&2
+    exit 1
+  fi
   while IFS='|' read -r nombre imagen cpu memoria readiness liveness escalada noroot; do
     [ -z "$nombre" ] && continue
+    CONTENEDORES=$((CONTENEDORES + 1))
 
     [ "$noroot" = "true" ] && R=OK || R=FALLA
     registrar "$R" "$nombre" "corre sin root (runAsNonRoot)"
@@ -69,8 +77,12 @@ for archivo in "$DIR"/*.yaml; do
       R=OK
     fi
     registrar "$R" "$nombre" "imagen con versión fija ($imagen)"
-  done < <(yq_eval "$CONSULTA" "$archivo")
+  done <<< "$FILAS"
 done
+
+if [ "$CONTENEDORES" -eq 0 ]; then
+  registrar FALLA "manifiestos" "debe existir al menos un contenedor de Deployment"
+fi
 
 # Resumen visible en la página del job de GitHub Actions.
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
