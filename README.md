@@ -176,6 +176,47 @@ kubectl port-forward svc/kiali 20001:20001 -n istio-system --address 127.0.0.1
 
 Al terminar, eliminar el LoadBalancer, el grupo de nodos y el clúster para no consumir el presupuesto de Learner Lab.
 
+## Evidencias
+
+Capturas tomadas durante el despliegue en Amazon EKS (Learner Lab, 28-11-2026). El clúster se eliminó después para no consumir presupuesto; el código y el pipeline permiten volver a levantarlo.
+
+### Despliegue en Kubernetes (IE2)
+
+Aplicación accesible por el LoadBalancer de AWS y pods con el proxy de Istio (`2/2`). El historial muestra el commit que generó cada versión y `istioctl analyze` no reporta problemas.
+
+![Aplicación en EKS](docs/evidencias/01-app-en-eks.jpg)
+![Pods, servicios e historial de versiones](docs/evidencias/02-kubectl-pods-y-versiones.png)
+
+### Monitoreo con Kiali y Prometheus (IE1)
+
+Topología de la malla con tasa de solicitudes y porcentaje de error por conexión, y salud de cada aplicación.
+
+![Kiali - grafo de tráfico](docs/evidencias/03-kiali-grafo-trafico.jpg)
+![Kiali - salud de las aplicaciones](docs/evidencias/04-kiali-salud-aplicaciones.jpg)
+
+Métricas en Prometheus: solicitudes por servicio y código de respuesta, CPU y memoria heap de cada pod del backend.
+
+![Prometheus - solicitudes por código](docs/evidencias/05-prometheus-solicitudes.jpg)
+![Prometheus - CPU del backend](docs/evidencias/06-prometheus-cpu-backend.jpg)
+![Prometheus - memoria del backend](docs/evidencias/07-prometheus-memoria-backend.jpg)
+
+### Dashboard de métricas clave (IE3)
+
+Dashboard `MiniBiblioteca` en CloudWatch, creado y actualizado por el pipeline: cobertura, tiempo de despliegue, despliegues, CPU, memoria, solicitudes y errores, más métricas continuas de los nodos y del LoadBalancer.
+
+![CloudWatch - pipeline y microservicio](docs/evidencias/08-cloudwatch-dashboard-pipeline-y-app.jpg)
+![CloudWatch - infraestructura](docs/evidencias/09-cloudwatch-dashboard-infraestructura.jpg)
+
+### Pipeline y cumplimiento (IE5 e IE6)
+
+Pipeline completo con la auditoría de cumplimiento aprobada y el despliegue en EKS:
+
+![Pipeline exitoso](docs/evidencias/10-pipeline-deploy-eks-exitoso.jpg)
+
+Pipeline detenido: en el primer análisis de `main` el Quality Gate de SonarQube Cloud no entregó un resultado OK, el job 3 falló y los jobs de Docker, auditoría y despliegue no se ejecutaron, por lo que nada llegó al clúster.
+
+![Pipeline detenido por el Quality Gate](docs/evidencias/11-pipeline-detenido-quality-gate.jpg)
+
 ## Conclusiones
 
 El proyecto MiniBiblioteca integra contenedores, pruebas automatizadas y análisis de seguridad en un mismo flujo de GitHub Actions. Las etapas están conectadas para detener el proceso cuando una validación falla, lo que permite detectar problemas antes de llegar al despliegue. Las 12 pruebas y la regla de cobertura mínima del 80% establecen una base verificable para controlar la calidad del backend.
