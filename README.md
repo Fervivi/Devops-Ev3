@@ -232,3 +232,9 @@ En esta evaluación profundicé en la relación entre el pipeline y el funcionam
 La revisión de las evidencias me permitió distinguir entre comprobar que los pods están disponibles y analizar el tráfico, los errores y el consumo de recursos. El pipeline detenido en Sonar muestra por qué las validaciones deben completarse antes de desplegar. Como aspecto por mejorar, considero necesario documentar con más detalle las causas de los fallos y conservar los logs junto con las capturas, para que los resultados puedan revisarse incluso después de eliminar el clúster del laboratorio.
 
 ### Reflexión personal - Tomás Peña
+
+Con MiniBiblioteca entendí el despliegue como un proceso completo. Ver cómo SonarQube frenó el pipeline me hizo ver para qué sirven los filtros de calidad antes de publicar un cambio, y comprendí que el SHA del commit no es solo un código más en GitHub, sino la forma de saber qué versión exacta quedó corriendo en AWS.
+
+También aprendí a leer mejor Kubernetes: cuando los pods salían en 2/2, entendí que tanto la app como el proxy Envoy estaban listos. Luego, al mirar la comunicación entre frontend y backend en Kiali y las solicitudes o errores en Prometheus, pude conectar todo eso con lo que realmente pasaba al usar la aplicación.
+
+Como punto a mejorar, me gustaría soltarme más leyendo esas métricas. En una próxima ocasión haría varias consultas al listado de libros y miraría cómo se refleja ese tráfico en Kiali y Prometheus. Así podría entender mejor qué me muestra cada herramienta.
