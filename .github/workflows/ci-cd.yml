@@ -1,10 +1,14 @@
 name: MiniBiblioteca DevSecOps CI-CD
 
+# Estrategia de ramas (ver docs/ESTRATEGIA_RAMAS.md):
+# - push a develop: integra cada feature y valida jobs 1 a 5.
+# - pull_request a develop o main: valida feature/* y hotfix/* antes del merge.
+# - push a main: lo anterior + deploy a producción (job 9).
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop ]
   push:
-    branches: [ main ]
+    branches: [ main, develop ]
 
 permissions:
   contents: read
@@ -33,6 +37,9 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: backend/pom.xml
+
+      - name: Usar espejo de Maven Central (evita error 429)
+        run: mkdir -p ~/.m2 && cp backend/.mvn/settings.xml ~/.m2/settings.xml
 
       - name: Instalar Snyk CLI
         run: npm install -g snyk
@@ -86,6 +93,27 @@ jobs:
           exit 1
 
   # ==========================================================
+  # SEGURIDAD - ESCANEO DE SECRETOS (GITLEAKS)
+  # Busca tokens, claves y contraseñas en el historial de commits.
+  # Si encuentra uno, falla y bloquea la construcción de imágenes.
+  # ==========================================================
+  secretos:
+    name: 6. Gitleaks - Secretos
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código con historial completo
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Escanear secretos con Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
+
+  # ==========================================================
   # CI 1 - JUNIT + MOCKITO + JACOCO
   # ==========================================================
   pruebas:
@@ -93,11 +121,15 @@ jobs:
     needs: seguridad_snyk
     runs-on: ubuntu-latest
 
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
     steps:
       - name: Descargar código
         uses: actions/checkout@v7
 
-      - name: Configurar Java 21
+      # Solo se usa para restaurar y guardar la caché de ~/.m2 entre ejecuciones.
+      - name: Restaurar caché de dependencias Maven
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -105,8 +137,31 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
-      - name: Ejecutar pruebas y generar cobertura
-        run: mvn -B -f backend/pom.xml clean verify
+      - name: Usar espejo de Maven Central (evita error 429)
+        run: mkdir -p ~/.m2 && cp backend/.mvn/settings.xml ~/.m2/settings.xml
+
+      # Docker Hub limita las descargas anónimas por IP (error 429) y las IP
+      # de GitHub Actions son compartidas. Con sesión iniciada el límite es
+      # por cuenta. Se omite si no hay secrets (por ejemplo, PR de Dependabot).
+      - name: Iniciar sesión en Docker Hub (evita límite de descargas)
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Las pruebas corren DENTRO de un contenedor con la misma imagen Maven
+      # que usa la etapa de build del backend/Dockerfile. Así el entorno de
+      # pruebas es idéntico al de construcción y no depende del runner.
+      # mvn verify ejecuta JUnit + Mockito y el check de JaCoCo (mínimo 80%).
+      - name: Ejecutar pruebas dentro del contenedor
+        run: |
+          docker run --rm \
+            -v "$PWD/backend:/app" \
+            -v "$HOME/.m2:/root/.m2" \
+            -w /app \
+            maven:3.10-eclipse-temurin-21-alpine \
+            mvn -B clean verify
 
       - name: Publicar reporte JaCoCo
         uses: actions/upload-artifact@v7
@@ -137,6 +192,9 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
+      - name: Usar espejo de Maven Central (evita error 429)
+        run: mkdir -p ~/.m2 && cp backend/.mvn/settings.xml ~/.m2/settings.xml
+
       - name: Descargar reporte JaCoCo
         uses: actions/download-artifact@v8
         with:
@@ -157,7 +215,16 @@ jobs:
           test -n "$SONAR_PROJECT_KEY" || { echo "Falta SONAR_PROJECT_KEY"; exit 1; }
           test -n "$SONAR_ORGANIZATION" || { echo "Falta SONAR_ORGANIZATION"; exit 1; }
 
+      # El plan gratuito de SonarQube Cloud solo entrega Quality Gate para main
+      # y para pull requests. En un push a develop el código ya pasó el Quality
+      # Gate en su PR (feature/* -> develop), así que no se vuelve a analizar.
+      - name: Omitir análisis en push a develop
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        run: |
+          echo "Push a ${GITHUB_REF_NAME}: el Quality Gate ya se validó en el pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Ejecutar SonarQube Cloud y esperar Quality Gate
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         working-directory: backend
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -180,12 +247,25 @@ jobs:
   # ==========================================================
   docker:
     name: 4. Docker Compose y Smoke Test
-    needs: sonarcloud
+    needs: [sonarcloud, secretos]
     runs-on: ubuntu-latest
+
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
 
     steps:
       - name: Descargar código
         uses: actions/checkout@v7
+
+      # Docker Hub limita las descargas anónimas por IP (error 429) y las IP
+      # de GitHub Actions son compartidas. Con sesión iniciada el límite es
+      # por cuenta. Se omite si no hay secrets (por ejemplo, PR de Dependabot).
+      - name: Iniciar sesión en Docker Hub (evita límite de descargas)
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Validar Docker Compose
         run: APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose config
@@ -254,17 +334,125 @@ jobs:
         run: bash deploy/audit-k8s.sh
 
   # ==========================================================
+  # QA - PRUEBAS DE ACEPTACIÓN
+  # Levanta la aplicación completa con las MISMAS imágenes del job 4
+  # y valida los criterios de aceptación (tests/aceptacion.sh).
+  # Si falla un criterio, no se publica ni se despliega.
+  # ==========================================================
+  aceptacion:
+    name: 7. Pruebas de aceptación
+    needs: docker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Descargar imágenes construidas
+        uses: actions/download-artifact@v8
+        with:
+          name: minibiblioteca-images
+          path: deploy-package/
+
+      - name: Cargar imágenes y levantar la aplicación
+        run: |
+          gzip -dc deploy-package/minibiblioteca-images.tar.gz | docker load
+          APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose up -d --no-build
+
+      - name: Esperar a que la aplicación responda
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18080/api/health >/dev/null 2>&1 && exit 0
+            echo "Esperando aplicación... intento $i/30"
+            sleep 5
+          done
+          echo "La aplicación no respondió."
+          exit 1
+
+      - name: Ejecutar criterios de aceptación
+        run: bash tests/aceptacion.sh http://127.0.0.1:18080
+
+      - name: Mostrar logs si fallan las pruebas
+        if: failure()
+        run: docker compose logs --tail=120
+
+      - name: Detener aplicación
+        if: always()
+        run: APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose down --remove-orphans || true
+
+  # ==========================================================
+  # CD - PUBLICACIÓN EN DOCKER HUB
+  # Solo publica si pasaron TODAS las pruebas (unitarias, Sonar,
+  # smoke test, auditoría y aceptación). Publica las mismas imágenes
+  # probadas, sin reconstruir. No corre en pull requests.
+  # Etiquetas: <sha del commit> y <rama> (develop o main);
+  # en main se agrega además "latest".
+  # ==========================================================
+  dockerhub:
+    name: 8. Publicar en Docker Hub
+    needs: [auditoria, aceptacion]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
+    steps:
+      - name: Validar secrets de Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          test -n "$DOCKERHUB_USERNAME" || { echo "Falta el secret DOCKERHUB_USERNAME"; exit 1; }
+          test -n "$DOCKERHUB_TOKEN" || { echo "Falta el secret DOCKERHUB_TOKEN"; exit 1; }
+
+      - name: Descargar imágenes probadas
+        uses: actions/download-artifact@v8
+        with:
+          name: minibiblioteca-images
+          path: deploy-package/
+
+      - name: Cargar imágenes
+        run: gzip -dc deploy-package/minibiblioteca-images.tar.gz | docker load
+
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Etiquetar y publicar imágenes
+        run: |
+          for app in backend frontend; do
+            origen="minibiblioteca-$app:$GITHUB_SHA"
+            destino="$DOCKERHUB_USERNAME/minibiblioteca-$app"
+            etiquetas="$GITHUB_SHA $GITHUB_REF_NAME"
+            if [ "$GITHUB_REF_NAME" = "main" ]; then
+              etiquetas="$etiquetas latest"
+            fi
+            for tag in $etiquetas; do
+              docker tag "$origen" "$destino:$tag"
+              docker push "$destino:$tag"
+              echo "- \`$destino:$tag\`" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+
+  # ==========================================================
   # CD - DESPLIEGUE EN AMAZON EKS + MÉTRICAS EN CLOUDWATCH
   # Usa las mismas imágenes probadas en el job 4 (no reconstruye).
   # Solo corre en push a main y si la variable EKS_CLUSTER_NAME existe,
   # para no fallar cuando el clúster de Learner Lab está apagado.
   # ==========================================================
   deploy:
-    name: 6. Deploy Amazon EKS
-    needs: [pruebas, docker, auditoria]
+    name: 9. Deploy Amazon EKS
+    needs: [pruebas, docker, auditoria, aceptacion]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EKS_CLUSTER_NAME != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Environment protegido en GitHub: el job queda en espera hasta que un
+    # revisor autorizado (Fervivi o Tom-P22) apruebe el despliegue, y solo
+    # la rama main puede desplegar en él.
+    environment:
+      name: production
 
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
