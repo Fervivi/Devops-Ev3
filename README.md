@@ -94,7 +94,7 @@ El deploy solo se ejecuta cuando la variable `EKS_CLUSTER_NAME` está configurad
 
 Además, **Dependabot** (`.github/dependabot.yml`) revisa cada semana las dependencias de Maven, GitHub Actions y las imágenes Docker, y abre Pull Requests que pasan por el mismo pipeline.
 
-Maven descarga las dependencias desde el espejo oficial de Maven Central en Google Cloud (`backend/.mvn/settings.xml`), porque Maven Central responde con error 429 (demasiadas solicitudes) a las IP compartidas de GitHub Actions.
+Maven descarga las dependencias desde el espejo oficial de Maven Central en Google Cloud (`backend/.mvn/settings.xml`), porque Maven Central responde con error 429 (demasiadas solicitudes) a las IP compartidas de GitHub Actions. Por el mismo motivo, los jobs que descargan imágenes base (2 y 4) inician sesión en Docker Hub antes de hacerlo: así el límite de descargas es por cuenta y no por IP.
 
 ## Políticas de cumplimiento y bloqueos
 
