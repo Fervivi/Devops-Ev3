@@ -1,10 +1,14 @@
 name: MiniBiblioteca DevSecOps CI-CD
 
+# Estrategia de ramas (ver docs/ESTRATEGIA_RAMAS.md):
+# - push a develop: integra cada feature y valida jobs 1 a 5.
+# - pull_request a develop o main: valida feature/* y hotfix/* antes del merge.
+# - push a main: lo anterior + deploy a producción (job 6).
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop ]
   push:
-    branches: [ main ]
+    branches: [ main, develop ]
 
 permissions:
   contents: read
