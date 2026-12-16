@@ -299,6 +299,53 @@ jobs:
         run: bash deploy/audit-k8s.sh
 
   # ==========================================================
+  # QA - PRUEBAS DE ACEPTACIÓN
+  # Levanta la aplicación completa con las MISMAS imágenes del job 4
+  # y valida los criterios de aceptación (tests/aceptacion.sh).
+  # Si falla un criterio, no se publica ni se despliega.
+  # ==========================================================
+  aceptacion:
+    name: 7. Pruebas de aceptación
+    needs: docker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Descargar imágenes construidas
+        uses: actions/download-artifact@v8
+        with:
+          name: minibiblioteca-images
+          path: deploy-package/
+
+      - name: Cargar imágenes y levantar la aplicación
+        run: |
+          gzip -dc deploy-package/minibiblioteca-images.tar.gz | docker load
+          APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose up -d --no-build
+
+      - name: Esperar a que la aplicación responda
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:18080/api/health >/dev/null 2>&1 && exit 0
+            echo "Esperando aplicación... intento $i/30"
+            sleep 5
+          done
+          echo "La aplicación no respondió."
+          exit 1
+
+      - name: Ejecutar criterios de aceptación
+        run: bash tests/aceptacion.sh http://127.0.0.1:18080
+
+      - name: Mostrar logs si fallan las pruebas
+        if: failure()
+        run: docker compose logs --tail=120
+
+      - name: Detener aplicación
+        if: always()
+        run: APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose down --remove-orphans || true
+
+  # ==========================================================
   # CD - DESPLIEGUE EN AMAZON EKS + MÉTRICAS EN CLOUDWATCH
   # Usa las mismas imágenes probadas en el job 4 (no reconstruye).
   # Solo corre en push a main y si la variable EKS_CLUSTER_NAME existe,
@@ -306,7 +353,7 @@ jobs:
   # ==========================================================
   deploy:
     name: 9. Deploy Amazon EKS
-    needs: [pruebas, docker, auditoria]
+    needs: [pruebas, docker, auditoria, aceptacion]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EKS_CLUSTER_NAME != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
