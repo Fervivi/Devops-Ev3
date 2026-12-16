@@ -101,7 +101,8 @@ jobs:
       - name: Descargar código
         uses: actions/checkout@v7
 
-      - name: Configurar Java 21
+      # Solo se usa para restaurar y guardar la caché de ~/.m2 entre ejecuciones.
+      - name: Restaurar caché de dependencias Maven
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -109,8 +110,18 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
-      - name: Ejecutar pruebas y generar cobertura
-        run: mvn -B -f backend/pom.xml clean verify
+      # Las pruebas corren DENTRO de un contenedor con la misma imagen Maven
+      # que usa la etapa de build del backend/Dockerfile. Así el entorno de
+      # pruebas es idéntico al de construcción y no depende del runner.
+      # mvn verify ejecuta JUnit + Mockito y el check de JaCoCo (mínimo 80%).
+      - name: Ejecutar pruebas dentro del contenedor
+        run: |
+          docker run --rm \
+            -v "$PWD/backend:/app" \
+            -v "$HOME/.m2:/root/.m2" \
+            -w /app \
+            maven:3.10-eclipse-temurin-21-alpine \
+            mvn -B clean verify
 
       - name: Publicar reporte JaCoCo
         uses: actions/upload-artifact@v7
