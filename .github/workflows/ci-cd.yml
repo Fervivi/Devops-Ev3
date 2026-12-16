@@ -121,6 +121,9 @@ jobs:
     needs: seguridad_snyk
     runs-on: ubuntu-latest
 
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
     steps:
       - name: Descargar código
         uses: actions/checkout@v7
@@ -136,6 +139,16 @@ jobs:
 
       - name: Usar espejo de Maven Central (evita error 429)
         run: mkdir -p ~/.m2 && cp backend/.mvn/settings.xml ~/.m2/settings.xml
+
+      # Docker Hub limita las descargas anónimas por IP (error 429) y las IP
+      # de GitHub Actions son compartidas. Con sesión iniciada el límite es
+      # por cuenta. Se omite si no hay secrets (por ejemplo, PR de Dependabot).
+      - name: Iniciar sesión en Docker Hub (evita límite de descargas)
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Las pruebas corren DENTRO de un contenedor con la misma imagen Maven
       # que usa la etapa de build del backend/Dockerfile. Así el entorno de
@@ -237,9 +250,22 @@ jobs:
     needs: [sonarcloud, secretos]
     runs-on: ubuntu-latest
 
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
     steps:
       - name: Descargar código
         uses: actions/checkout@v7
+
+      # Docker Hub limita las descargas anónimas por IP (error 429) y las IP
+      # de GitHub Actions son compartidas. Con sesión iniciada el límite es
+      # por cuenta. Se omite si no hay secrets (por ejemplo, PR de Dependabot).
+      - name: Iniciar sesión en Docker Hub (evita límite de descargas)
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Validar Docker Compose
         run: APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose config
