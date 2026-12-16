@@ -1,10 +1,12 @@
 # MiniBiblioteca DevSecOps - Observabilidad en Amazon EKS
 
-Evaluación Parcial N°3 - Ingeniería DevOps (DOY0101) - Observabilidad y entornos reales en DevOps
+Examen Final Transversal - Ingeniería DevOps (DOY0101)
+
+Proyecto trabajado durante el semestre: estrategia de ramas (EP1), pipeline CI/CD con Docker y seguridad (EP2) y despliegue observable en Kubernetes (EP3), integrados y ampliados para el examen.
 
 Integrantes: Fernando Villalobos, Tomás Peña
 
-Extensión del pipeline CI/CD de MiniBiblioteca para desplegar los microservicios en Kubernetes (Amazon EKS) e incorporar observabilidad con Istio, Prometheus y Kiali, un dashboard de métricas en Amazon CloudWatch y políticas de cumplimiento automatizadas.
+Pipeline CI/CD de MiniBiblioteca con estrategia de ramas Git Flow simplificada, pruebas unitarias dentro de contenedores, análisis de seguridad (Snyk, Gitleaks, SonarQube, Dependabot), pruebas de aceptación, publicación en Docker Hub y despliegue con aprobación manual en Kubernetes (Amazon EKS), con observabilidad mediante Istio, Prometheus, Kiali y Amazon CloudWatch.
 
 ## Arquitectura
 
@@ -32,7 +34,7 @@ Internet ──► LoadBalancer AWS ──► ┌──────── Amazon
 - **orquestación**: Kubernetes en Amazon EKS (`istio-kiali-lab1`). Docker Compose se mantiene solo para desarrollo local.
 - **service mesh**: Istio inyecta un proxy Envoy en cada pod, que gestiona el tráfico y genera métricas sin modificar el código.
 - **observabilidad**: Prometheus recolecta las métricas, Kiali visualiza la malla y CloudWatch reúne las métricas clave en un dashboard.
-- **registro de imágenes**: Amazon ECR.
+- **registro de imágenes**: Docker Hub (`fervivi/minibiblioteca-backend` y `fervivi/minibiblioteca-frontend`, públicas) y Amazon ECR (desde donde EKS descarga las imágenes).
 - **CI/CD**: GitHub Actions.
 
 El navegador accede al frontend por el DNS del LoadBalancer. Nginx reenvía las rutas `/api/` al Service `backend` usando el DNS interno de Kubernetes.
@@ -57,24 +59,42 @@ El navegador accede al frontend por el DNS del LoadBalancer. Nginx reenvía las 
 
 Las métricas de cobertura y tiempo de despliegue las publica el propio pipeline en CloudWatch en cada despliegue, por lo que el dashboard muestra su evolución en el tiempo.
 
+## Estrategia de ramas
+
+Se usa **Git Flow simplificado**. El detalle, la justificación frente a GitHub Flow, trunk-based y Git Flow completo, y las convenciones de commits y pull requests están en [`docs/ESTRATEGIA_RAMAS.md`](docs/ESTRATEGIA_RAMAS.md).
+
+| Rama | Propósito |
+|---|---|
+| `main` | Producción. Cada merge despliega en EKS (con aprobación) y publica `latest` en Docker Hub |
+| `develop` | Integración. Cada push ejecuta todas las validaciones y publica en Docker Hub |
+| `feature/*` | Una funcionalidad. Nace de `develop` y vuelve a `develop` por pull request |
+| `hotfix/*` | Corrección urgente. Nace de `main`, vuelve a `main` por pull request y luego se integra en `develop` |
+
+Ninguna de las dos ramas permanentes acepta push directo. Los pull requests a `main` además requieren la aprobación de la otra persona del equipo.
+
 ## Pipeline CI/CD
 
-Archivo: `.github/workflows/ci-cd.yml`. Los jobs se encadenan con `needs`, por lo que si uno falla los siguientes no se ejecutan.
+Archivo: `.github/workflows/ci-cd.yml`. Se ejecuta en cada **push a `develop` o `main`** y en cada **pull request hacia `develop` o `main`**. Los jobs se encadenan con `needs`, por lo que si uno falla los siguientes no se ejecutan.
 
 | Job | Qué hace | Se detiene si... |
 |---|---|---|
 | 1. Snyk - Dependencias | Analiza las dependencias Maven y publica `snyk-report.json` | Hay una vulnerabilidad Critical |
-| 2. JUnit Mockito y JaCoCo | Ejecuta las pruebas unitarias y genera el reporte de cobertura | Falla una prueba o la cobertura baja del 80% |
-| 3. SonarQube Cloud | Analiza calidad del código, importa la cobertura y espera el Quality Gate | El Quality Gate falla |
+| 6. Gitleaks - Secretos | Corre en paralelo desde el inicio y revisa el historial de commits buscando tokens, claves o contraseñas | Encuentra un secreto expuesto |
+| 2. JUnit Mockito y JaCoCo | Ejecuta las pruebas unitarias **dentro de un contenedor** `maven:3.10-eclipse-temurin-21-alpine` (la misma imagen de la etapa de build del Dockerfile) y genera la cobertura | Falla una prueba o la cobertura baja del 80% |
+| 3. SonarQube Cloud | Analiza calidad del código, importa la cobertura y espera el Quality Gate (en pull requests y en `main`) | El Quality Gate falla |
 | 4. Docker Compose y Smoke Test | Construye las imágenes, levanta el stack y prueba `/api/health` y `/api/libros` | La aplicación no responde |
 | 5. Auditoría de cumplimiento | Revisa los manifiestos de Kubernetes con `deploy/audit-k8s.sh` | Un contenedor corre como root, no tiene límites de recursos o probes, o usa la etiqueta `latest` |
-| 6. Deploy Amazon EKS | Solo en push a `main`: publica las imágenes en ECR, aplica los manifiestos, espera el rollout, ejecuta `istioctl analyze`, hace un smoke test y envía las métricas del despliegue a CloudWatch | El rollout falla, Istio reporta errores de configuración o la aplicación no responde |
+| 7. Pruebas de aceptación | Levanta la aplicación con las mismas imágenes del job 4 y valida 7 criterios de aceptación (`tests/aceptacion.sh`) | Falla un criterio de aceptación |
+| 8. Publicar en Docker Hub | Solo en push: publica las imágenes probadas con las etiquetas `<sha>` y `<rama>` (y `latest` en `main`) | Faltan las credenciales o falla la publicación |
+| 9. Deploy Amazon EKS | Solo en push a `main` y **después de la aprobación manual** del environment `production`: publica en ECR, aplica los manifiestos, espera el rollout, ejecuta `istioctl analyze`, hace un smoke test y envía las métricas a CloudWatch (con rollback automático si falla) | El rollout falla, Istio reporta errores de configuración o la aplicación no responde |
 
-Flujo de trabajo: se trabaja en la rama `dev`, se crea un Pull Request hacia `main` (se ejecutan los jobs 1 al 5 y el deploy queda Skipped) y al hacer merge se ejecuta todo y se despliega.
+Los números de los jobs 1 a 5 se mantienen desde la evaluación anterior porque la protección de ramas exige los checks por su nombre; los jobs nuevos se agregaron como 6 a 9.
 
 El deploy solo se ejecuta cuando la variable `EKS_CLUSTER_NAME` está configurada. Así el pipeline no falla cuando el clúster está apagado o eliminado.
 
 Además, **Dependabot** (`.github/dependabot.yml`) revisa cada semana las dependencias de Maven, GitHub Actions y las imágenes Docker, y abre Pull Requests que pasan por el mismo pipeline.
+
+Maven descarga las dependencias desde el espejo oficial de Maven Central en Google Cloud (`backend/.mvn/settings.xml`), porque Maven Central responde con error 429 (demasiadas solicitudes) a las IP compartidas de GitHub Actions. Por el mismo motivo, los jobs que descargan imágenes base (2 y 4) inician sesión en Docker Hub antes de hacerlo: así el límite de descargas es por cuenta y no por IP.
 
 ## Políticas de cumplimiento y bloqueos
 
@@ -83,24 +103,29 @@ Además, **Dependabot** (`.github/dependabot.yml`) revisa cada semana las depend
 - **JaCoCo** hace fallar el build si la cobertura de líneas es menor al 80%.
 - **Auditoría de manifiestos** (`deploy/audit-k8s.sh`): exige contenedores sin root, límites de CPU/memoria, probes de salud y versiones de imagen fijas.
 - **Istio**: `istioctl analyze` valida la configuración de la malla durante el despliegue.
-- **Branch protection**: la rama `main` exige Pull Request y que todos los checks estén en verde antes del merge.
-- Las credenciales (Snyk, Sonar y AWS) se guardan como GitHub Secrets, nunca en el código.
+- **Gitleaks** bloquea la construcción de imágenes si encuentra un secreto en el historial de commits.
+- **Pruebas de aceptación**: el deploy depende de que se cumplan los 7 criterios de aceptación.
+- **Branch protection**: `main` y `develop` exigen pull request y los 7 checks en verde (Snyk, Gitleaks, pruebas, SonarQube, Docker, auditoría y aceptación). `main` exige además 1 aprobación, y las reglas también se aplican a los administradores.
+- **Environment `production`**: el deploy queda en espera hasta que un revisor autorizado lo apruebe, y solo la rama `main` puede desplegar en él.
+- Las credenciales (Snyk, Sonar, Docker Hub y AWS) se guardan como GitHub Secrets, nunca en el código.
 - El backend no se publica a Internet; solo el frontend queda expuesto por el LoadBalancer.
 
 ## Calidad
 
-- Pruebas unitarias con JUnit 5 y Mockito para el servicio, el controller (MockMvc) y el repositorio.
+- Pruebas unitarias con JUnit 5 y Mockito para el servicio, el controller (MockMvc) y el repositorio, ejecutadas dentro de un contenedor.
 - JaCoCo genera la cobertura y el build falla si la cobertura de líneas es menor al 80% (regla en `backend/pom.xml`).
 - SonarQube Cloud evalúa bugs, vulnerabilidades, code smells, duplicación y cobertura.
 - El smoke test valida que la aplicación funciona antes de desplegar, y se repite en EKS después del despliegue.
+- Las pruebas de aceptación (`tests/aceptacion.sh`) prueban la aplicación completa como un usuario: portada, health, catálogo, detalle, error 404 controlado, resumen coherente y que las métricas internas no queden expuestas.
 
 ## Trazabilidad
 
 - Cada ejecución del pipeline queda asociada a un commit y a su Pull Request o push.
-- Las imágenes se publican en ECR etiquetadas con el SHA del commit, y los Deployments de Kubernetes usan esa etiqueta, por lo que se puede saber exactamente qué commit está desplegado (`kubectl rollout history`).
+- Las imágenes se publican en Docker Hub y en ECR etiquetadas con el SHA del commit, y los Deployments de Kubernetes usan esa etiqueta, por lo que se puede saber exactamente qué commit está desplegado (`kubectl rollout history`).
 - Los reportes de Snyk y JaCoCo quedan como artifacts de cada ejecución.
 - Las métricas de cada despliegue (cobertura, pruebas y duración) quedan registradas en CloudWatch.
 - EKS no compila nada: despliega las mismas imágenes que se probaron en el pipeline.
+- Cada cambio entra por una rama `feature/*` o `hotfix/*` y un pull request, por lo que el historial muestra qué se cambió, por qué (mensaje del commit) y quién lo aprobó.
 
 ## Cómo apoyan la toma de decisiones
 
@@ -112,6 +137,7 @@ Además, **Dependabot** (`.github/dependabot.yml`) revisa cada semana las depend
 | Baja la cobertura de pruebas | CloudWatch / JaCoCo | Agregar pruebas antes de nuevas funcionalidades; el pipeline ya bloquea bajo el 80% |
 | El tiempo de despliegue crece | CloudWatch | Revisar qué etapa del pipeline se demora y optimizarla |
 | Vulnerabilidad o Quality Gate fallido | Snyk / SonarQube | El cambio no llega a producción hasta corregirlo |
+| Secreto expuesto en un commit | Gitleaks | Revocar la credencial y quitarla del historial antes de continuar |
 
 ## Por qué este diseño
 
@@ -132,22 +158,31 @@ Settings → Secrets and variables → Actions:
 | Secret | `AWS_ACCESS_KEY_ID` | Credencial temporal de Learner Lab |
 | Secret | `AWS_SECRET_ACCESS_KEY` | Credencial temporal de Learner Lab |
 | Secret | `AWS_SESSION_TOKEN` | Credencial temporal de Learner Lab |
+| Secret | `DOCKERHUB_USERNAME` | Usuario de Docker Hub |
+| Secret | `DOCKERHUB_TOKEN` | Token de acceso de Docker Hub (Read & Write) |
 | Variable | `SONAR_PROJECT_KEY` | Proyecto en SonarQube Cloud |
 | Variable | `SONAR_ORGANIZATION` | Organización en SonarQube Cloud |
 | Variable | `EKS_CLUSTER_NAME` | Nombre del clúster; si no existe, el deploy se omite |
 
 Las credenciales de Learner Lab vencen al terminar cada sesión, por lo que deben actualizarse antes de desplegar.
 
+Settings → Environments → `production`: revisores requeridos (Fervivi y Tom-P22), solo la rama `main` puede desplegar y los administradores no pueden saltarse la regla.
+
+Settings → Branches: reglas de protección para `main` y `develop` (ver [Políticas de cumplimiento y bloqueos](#políticas-de-cumplimiento-y-bloqueos)).
+
 ## Comandos locales
 
 ```bash
-# Pruebas y cobertura
-mvn -B -f backend/pom.xml clean verify
+# Pruebas y cobertura dentro de un contenedor (igual que en el pipeline)
+docker run --rm -v "$PWD/backend:/app" -w /app maven:3.10-eclipse-temurin-21-alpine mvn -B clean verify
 
 # Levantar la aplicación con Docker Compose
 APP_VERSION=local APP_PORT=8088 docker compose up -d --build
 curl http://127.0.0.1:8088/api/health
 curl http://127.0.0.1:8088/api/libros
+
+# Pruebas de aceptación contra la aplicación levantada (requiere curl y jq)
+bash tests/aceptacion.sh http://127.0.0.1:8088
 
 # Auditoría de los manifiestos de Kubernetes
 bash deploy/audit-k8s.sh
