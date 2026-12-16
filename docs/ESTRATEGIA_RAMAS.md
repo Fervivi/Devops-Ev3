@@ -15,12 +15,16 @@ feature/*   ●─────●   ●───────●
 | Rama | Propósito | Se crea desde | Se integra en | ¿Qué ejecuta el pipeline? |
 |---|---|---|---|---|
 | `main` | Código en producción. Solo recibe PR revisados. | — | — | Jobs 1 a 5 + **deploy a EKS** (job 6) |
-| `develop` | Integración de funcionalidades terminadas. Siempre debe compilar y pasar las pruebas. | `main` | `main` (por PR) | Jobs 1 a 5 (sin deploy) |
+| `develop` | Integración de funcionalidades terminadas. Siempre debe compilar y pasar las pruebas. | `main` | `main` (por PR) | Jobs 1 a 5 (sin deploy). SonarQube no se repite: ya se validó en el PR* |
 | `feature/<descripcion>` | Una funcionalidad o mejora. Vida corta. | `develop` | `develop` (por PR) | Jobs 1 a 5 en el PR |
 | `hotfix/<descripcion>` | Corrección urgente de algo que ya está en producción. | `main` | `main` (por PR) y luego `develop` | Jobs 1 a 5 en el PR; deploy al llegar a `main` |
 
 Ninguna rama permanente (`main`, `develop`) acepta push directo: los cambios entran solo por pull request
 con los checks obligatorios en verde (Snyk, pruebas con cobertura, SonarQube, Docker y auditoría).
+
+\* El plan gratuito de SonarQube Cloud solo entrega el Quality Gate de `main` y de los pull requests.
+Como todo cambio entra a `develop` por un PR que ya pasó el Quality Gate, en el push a `develop`
+el job de SonarQube omite el análisis en vez de fallar.
 
 ## Por qué este modelo y no otro
 

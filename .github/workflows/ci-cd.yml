@@ -161,7 +161,16 @@ jobs:
           test -n "$SONAR_PROJECT_KEY" || { echo "Falta SONAR_PROJECT_KEY"; exit 1; }
           test -n "$SONAR_ORGANIZATION" || { echo "Falta SONAR_ORGANIZATION"; exit 1; }
 
+      # El plan gratuito de SonarQube Cloud solo entrega Quality Gate para main
+      # y para pull requests. En un push a develop el código ya pasó el Quality
+      # Gate en su PR (feature/* -> develop), así que no se vuelve a analizar.
+      - name: Omitir análisis en push a develop
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        run: |
+          echo "Push a ${GITHUB_REF_NAME}: el Quality Gate ya se validó en el pull request." | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Ejecutar SonarQube Cloud y esperar Quality Gate
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         working-directory: backend
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
