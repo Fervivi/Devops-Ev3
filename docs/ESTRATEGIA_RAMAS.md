@@ -19,12 +19,22 @@ feature/*   ●─────●   ●───────●
 | `feature/<descripcion>` | Una funcionalidad o mejora. Vida corta. | `develop` | `develop` (por PR) | Jobs 1 a 5 en el PR |
 | `hotfix/<descripcion>` | Corrección urgente de algo que ya está en producción. | `main` | `main` (por PR) y luego `develop` | Jobs 1 a 5 en el PR; deploy al llegar a `main` |
 
-Ninguna rama permanente (`main`, `develop`) acepta push directo: los cambios entran solo por pull request
-con los checks obligatorios en verde (Snyk, pruebas con cobertura, SonarQube, Docker y auditoría).
-
 \* El plan gratuito de SonarQube Cloud solo entrega el Quality Gate de `main` y de los pull requests.
 Como todo cambio entra a `develop` por un PR que ya pasó el Quality Gate, en el push a `develop`
 el job de SonarQube omite el análisis en vez de fallar.
+
+Ninguna rama permanente (`main`, `develop`) acepta push directo: los cambios entran solo por pull request
+con los checks obligatorios en verde (Snyk, pruebas con cobertura, SonarQube, Docker y auditoría).
+
+| Protección en GitHub | `develop` | `main` |
+|---|---|---|
+| PR obligatorio y sin push directo | ✅ | ✅ |
+| 5 checks obligatorios | ✅ | ✅ |
+| 1 aprobación de la otra persona del equipo | — | ✅ |
+| Reglas aplican también a administradores | ✅ | ✅ |
+
+Además, el job de deploy usa el environment **`production`**: solo la rama `main` puede desplegar
+en él, y el despliegue queda **en espera hasta que un revisor (Fervivi o Tom-P22) lo apruebe**.
 
 ## Por qué este modelo y no otro
 
@@ -97,6 +107,7 @@ recursos del Learner Lab con código aún no aprobado.
 
 - **Título**: igual que un commit (`feat: publicar imagen en Docker Hub`).
 - **Descripción**: qué cambia, por qué y cómo se probó.
-- **Requisitos para el merge**: todos los checks en verde y la aprobación de la otra persona del equipo.
+- **Requisitos para el merge**: todos los checks en verde. Los PR a `main` necesitan además
+  la aprobación de la otra persona del equipo (GitHub no permite aprobar el PR propio).
 - **Merge**: *merge commit*, para conservar en el historial de qué rama vino cada cambio.
 - Después del merge se borra la rama `feature/*` o `hotfix/*`.

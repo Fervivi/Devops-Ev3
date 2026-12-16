@@ -278,6 +278,11 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EKS_CLUSTER_NAME != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Environment protegido en GitHub: el job queda en espera hasta que un
+    # revisor autorizado (Fervivi o Tom-P22) apruebe el despliegue, y solo
+    # la rama main puede desplegar en él.
+    environment:
+      name: production
 
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
