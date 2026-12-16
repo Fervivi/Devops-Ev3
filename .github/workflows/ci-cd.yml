@@ -346,6 +346,62 @@ jobs:
         run: APP_VERSION="$GITHUB_SHA" APP_PORT=18080 docker compose down --remove-orphans || true
 
   # ==========================================================
+  # CD - PUBLICACIÓN EN DOCKER HUB
+  # Solo publica si pasaron TODAS las pruebas (unitarias, Sonar,
+  # smoke test, auditoría y aceptación). Publica las mismas imágenes
+  # probadas, sin reconstruir. No corre en pull requests.
+  # Etiquetas: <sha del commit> y <rama> (develop o main);
+  # en main se agrega además "latest".
+  # ==========================================================
+  dockerhub:
+    name: 8. Publicar en Docker Hub
+    needs: [auditoria, aceptacion]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
+    steps:
+      - name: Validar secrets de Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          test -n "$DOCKERHUB_USERNAME" || { echo "Falta el secret DOCKERHUB_USERNAME"; exit 1; }
+          test -n "$DOCKERHUB_TOKEN" || { echo "Falta el secret DOCKERHUB_TOKEN"; exit 1; }
+
+      - name: Descargar imágenes probadas
+        uses: actions/download-artifact@v8
+        with:
+          name: minibiblioteca-images
+          path: deploy-package/
+
+      - name: Cargar imágenes
+        run: gzip -dc deploy-package/minibiblioteca-images.tar.gz | docker load
+
+      - name: Iniciar sesión en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Etiquetar y publicar imágenes
+        run: |
+          for app in backend frontend; do
+            origen="minibiblioteca-$app:$GITHUB_SHA"
+            destino="$DOCKERHUB_USERNAME/minibiblioteca-$app"
+            etiquetas="$GITHUB_SHA $GITHUB_REF_NAME"
+            if [ "$GITHUB_REF_NAME" = "main" ]; then
+              etiquetas="$etiquetas latest"
+            fi
+            for tag in $etiquetas; do
+              docker tag "$origen" "$destino:$tag"
+              docker push "$destino:$tag"
+              echo "- \`$destino:$tag\`" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+
+  # ==========================================================
   # CD - DESPLIEGUE EN AMAZON EKS + MÉTRICAS EN CLOUDWATCH
   # Usa las mismas imágenes probadas en el job 4 (no reconstruye).
   # Solo corre en push a main y si la variable EKS_CLUSTER_NAME existe,
