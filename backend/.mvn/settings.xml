@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Maven Central limita las descargas desde las IP compartidas de GitHub
+  Actions (error HTTP 429 Too Many Requests). Este archivo redirige las
+  descargas al espejo oficial de Maven Central en Google Cloud, que tiene
+  las mismas librerías sin ese límite.
+
+  Se usa en: los jobs del pipeline (se copia a ~/.m2/settings.xml),
+  las pruebas en contenedor (se monta ~/.m2) y el backend/Dockerfile.
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <mirrors>
+    <mirror>
+      <id>google-maven-central</id>
+      <name>Espejo de Maven Central en Google Cloud</name>
+      <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+      <mirrorOf>central</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>
