@@ -5,6 +5,9 @@
 FROM maven:3.10-eclipse-temurin-21-alpine AS build
 WORKDIR /build
 
+# Espejo de Maven Central (evita el error 429 en GitHub Actions).
+COPY .mvn/settings.xml /root/.m2/settings.xml
+
 # Copiamos primero el POM para aprovechar la caché de Docker.
 COPY pom.xml .
 RUN mvn -B -DskipTests dependency:go-offline

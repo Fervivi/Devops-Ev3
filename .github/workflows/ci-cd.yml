@@ -38,6 +38,9 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
+      - name: Usar espejo de Maven Central (evita error 429)
+        run: mkdir -p ~/.m2 && cp backend/.mvn/settings.xml ~/.m2/settings.xml
+
       - name: Instalar Snyk CLI
         run: npm install -g snyk
 
@@ -131,6 +134,9 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
+      - name: Usar espejo de Maven Central (evita error 429)
+        run: mkdir -p ~/.m2 && cp backend/.mvn/settings.xml ~/.m2/settings.xml
+
       # Las pruebas corren DENTRO de un contenedor con la misma imagen Maven
       # que usa la etapa de build del backend/Dockerfile. Así el entorno de
       # pruebas es idéntico al de construcción y no depende del runner.
@@ -172,6 +178,9 @@ jobs:
           java-version: '21'
           cache: maven
           cache-dependency-path: backend/pom.xml
+
+      - name: Usar espejo de Maven Central (evita error 429)
+        run: mkdir -p ~/.m2 && cp backend/.mvn/settings.xml ~/.m2/settings.xml
 
       - name: Descargar reporte JaCoCo
         uses: actions/download-artifact@v8
